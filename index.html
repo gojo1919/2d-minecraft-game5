@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Enhanced 2D Minecraft Canvas Game</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; overflow: hidden;
+    background: linear-gradient(#87ceeb 0%, #5577bb 100%);
+    font-family: monospace;
+    user-select: none;
+  }
+  #game-container {
+    position: relative;
+    width: 800px;
+    height: 450px;
+    margin: 0 auto;
+    border: 3px solid #222;
+    background: #87ceeb;
+    image-rendering: pixelated;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;
+    background: transparent;
+  }
+  #hotbar {
+    position: absolute;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    background: rgba(0,0,0,0.5);
+    border-radius: 12px;
+    padding: 8px 12px;
+    gap: 10px;
+    box-shadow: 0 0 12px rgba(255, 255, 0, 0.9);
+    user-select: none;
+    z-index: 10;
+  }
+  .slot {
+    width: 36px;
+    height: 36px;
+    background: #ccc;
+    border-radius: 6px;
+    box-shadow: inset 0 0 4px #666;
+    cursor: pointer;
+    border: 2px solid transparent;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .slot.selected {
+    border-color: yellow;
+    box-shadow: 0 0 8px 3px yellow;
+    background: #fff9b0;
+  }
+  .slot canvas {
+    width: 28px;
+    height: 28px;
+    image-rendering: pixelated;
+    border-radius: 3px;
+  }
+</style>
+</head>
+<body>
+<div id="game-container">
+  <canvas id="game" width="800" height="450"></canvas>
+  <div id="hotbar"></div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const hotbar = document.getElementById('hotbar');
+  const W = canvas.width;
+  const H = canvas.height;
+
+  const TILE = 40;
+  const GRAVITY = 1.2;
+  const MAX_FALL_SPEED = 24;
+  const PLAYER_W = 28;
+  const PLAYER_H = 44;
+
+  // World chunks to hold blocks for scalability
+  const world = {
+    width: 100,
+    height: 20,
+    blocks: [], // array: blocks[x + y*width] = blockId (or -1 empty)
+    get(x,y) {
+      if(x<0||x>=this.width||y<0||y>=this.height) return -1;
+      return this.blocks[x + y*this.width];
+    },
+    set(x,y,id) {
+      if(x<0||x>=this.width||y<0||y>=this.height) return;
+      this.blocks[x + y*this.width] = id;
+    },
+  };
+
+  // Block definitions: id, name, draw function
+  const blockDefs = [
+    { id:0, name:"Air", solid:false, draw:null },
+    { id:1, name:"Grass", solid:true,
+      draw(ctx,x,y,s) {
+        // grass top green with shading
+        ctx.fillStyle = "#1f7a1f";
+        ctx.fillRect(x,y,s,s*0.3);
+        ctx.fillStyle = "#5a3a12";
+        ctx.fillRect(x,y+s*0.3,s,s*0.7);
+        // small green dots for texture
+        ctx.fillStyle = "#2e9f2e";
+        for(let i=0; i<5; i++){
+          ctx.fillRect(x+5*i,y+s*0.35+(i%2)*5,3,3);
+        }
+        // outline
+        ctx.strokeStyle = "#133f13";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x+1,y+1,s-2,s-2);
+      }
+    },
+    { id:2, name:"Dirt", solid:true,
+      draw(ctx,x,y,s) {
+        ctx.fillStyle = "#7b461f";
+        ctx.fillRect(x,y,s,s);
+        ctx.fillStyle = "#91582e";
+        for(let i=0; i<6; i++){
+          ctx.fillRect(x+4*i,y+5+(i%2)*5,3,3);
+        }
+        ctx.strokeStyle = "#522c0a";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x+1,y+1,s-2,s-2);
+      }
+    },
+    { id:3, name:"Stone", solid:true,
+      draw(ctx,x,y,s) {
+        const colors = ['#a3a3a3','#707070','#8f8f8f'];
+        const px = s/8;
+        for(let i=0;i<8;i++){
+          for(let j=0;j<8;j++){
+            ctx.fillStyle = colors[(i+j)%3];
+            ctx.fillRect(x+i*px,y+j*px,px,px);
+          }
+        }
+        ctx.strokeStyle = "#5a5a5a";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x+1,y+1,s-2,s-2);
+      }
+    },
+    { id:4, name:"Wood", solid:true,
+      draw(ctx,x,y,s) {
+        const c1 = '#8b5a2b', c2 = '#a0522d', c3 = '#d2b48c';
+        const px = s/8;
+        for(let i=0;i<8;i++){
+          ctx.fillStyle = (i%2===0)?c1:c2;
+          ctx.fillRect(x+i*px,y,px,s);
+        }
+        ctx.fillStyle = c3;
+        ctx.beginPath();
+        ctx.ellipse(x+s/2,y+s/2,s/3,s/4,0,0,2*Math.PI);
+        ctx.fill();
+        ctx.strokeStyle = "#6a3e18";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x+1,y+1,s-2,s-2);
+      }
+    },
+    { id:5, name:"Leaves", solid:true,
+      draw(ctx,x,y,s) {
+        const colors = ['#006400','#228b22','#32cd32','#2e8b57'];
+        const px = s/8;
+        for(let i=0;i<8;i++){
+          for(let j=0;j<8;j++){
+            ctx.fillStyle = colors[(i+j)%4];
+            ctx.fillRect(x+i*px,y+j*px,px,px);
+          }
+        }
+        ctx.strokeStyle = "#0c350c";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x+1,y+1,s-2,s-2);
+      }
+    },
+  ];
+
+  // Initialize world: air, dirt layers, grass top, stone under dirt
+  for(let y=0; y<world.height; y++){
+    for(let x=0; x<world.width; x++){
+      let id = 0;
+      if(y > 15) id = 3; // stone deep down
+      if(y === 15) id = 2; // dirt layer
+      if(y === 14) id = 1; // grass top
+      world.blocks.push(id);
+    }
+  }
+
+  // Add a tree for fun
+  const treeBaseX = 10;
+  const treeBaseY = 13;
+  for(let i=0; i<4; i++){
+    world.set(treeBaseX, treeBaseY - i, 4); // trunk wood blocks
+  }
+  // leaves canopy
+  for(let lx=-2; lx<=2; lx++){
+    for(let ly=-2; ly<=0; ly++){
+      world.set(treeBaseX+lx, treeBaseY - 4 + ly, 5);
+    }
+  }
+
+  // Player object
+  const player = {
+    x: 200,
+    y: 0,
+    w: PLAYER_W,
+    h: PLAYER_H,
+    velX: 0,
+    velY: 0,
+    speed: 0.5,
+    maxSpeed: 6,
+    friction: 0.75,
+    jumping: false,
+    grounded: false,
+    facing: 1, // 1 = right, -1 = left
+    frameTick: 0,
+    frameIndex: 0,
+    animFrames: {
+      idle: ['#FF4040'],
+      walk: ['#FF6060', '#FF8080', '#FF6060', '#FF4040']
+    },
+    currentAnim: 'idle',
+    draw() {
+      // Animate
+      this.frameTick++;
+      if(this.frameTick > 8){
+        this.frameTick = 0;
+        this.frameIndex = (this.frameIndex + 1) % this.animFrames[this.currentAnim].length;
+      }
+      const color = this.animFrames[this.currentAnim][this.frameIndex];
+
+      ctx.save();
+      ctx.translate(this.x + this.w/2, this.y + this.h/2);
+      ctx.scale(this.facing, 1);
+
+      // Body rectangle
+      ctx.fillStyle = color;
+      ctx.fillRect(-this.w/2, -this.h/2, this.w, this.h);
+
+      // Eyes
+      ctx.fillStyle = '#000';
+      ctx.fillRect(this.w/4 - 10, -this.h/2 + 15, 5, 5);
+
+      ctx.restore();
+    },
+    update() {
+      // Apply gravity
+      this.velY += GRAVITY;
+      if(this.velY > MAX_FALL_SPEED) this.velY = MAX_FALL_SPEED;
+
+      // Move left/right
+      if(keys.left){
+        this.velX -= this.speed;
+        this.facing = -1;
+      }
+      if(keys.right){
+        this.velX += this.speed;
+        this.facing = 1;
+      }
+      if(!keys.left && !keys.right){
+        this.velX *= this.friction;
+        if(Math.abs(this.velX) < 0.1) this.velX = 0;
+      }
+
+      // Clamp horizontal speed
+      if(this.velX > this.maxSpeed) this.velX = this.maxSpeed;
+      if(this.velX < -this.maxSpeed) this.velX = -this.maxSpeed;
+
+      // Update position
+      this.x += this.velX;
+      this.y += this.velY;
+
+      // Collisions with world blocks
+      this.grounded = false;
+
+      // Calculate player bounding tiles
+      const leftTile = Math.floor(this.x / TILE);
+      const rightTile = Math.floor((this.x + this.w) / TILE);
+      const topTile = Math.floor(this.y / TILE);
+      const bottomTile = Math.floor((this.y + this.h) / TILE);
+
+      // Check collisions tile-by-tile (simple AABB)
+      for(let ty = topTile; ty <= bottomTile; ty++){
+        for(let tx = leftTile; tx <= rightTile; tx++){
+          const blockId = world.get(tx, ty);
+          if(blockId > 0){
+            const bx = tx * TILE;
+            const by = ty * TILE;
+
+            if(this.x < bx + TILE &&
+               this.x + this.w > bx &&
+               this.y < by + TILE &&
+               this.y + this.h > by){
+              // Collision detected, resolve
+
+              // From top
+              if(this.velY > 0 && this.y + this.h - this.velY <= by){
+                this.y = by - this.h;
+                this.velY = 0;
+                this.jumping = false;
+                this.grounded = true;
+              }
+              // From bottom
+              else if(this.velY < 0 && this.y - this.velY >= by + TILE){
+                this.y = by + TILE;
+                this.velY = 0;
+              }
+              // From left
+              else if(this.velX > 0 && this.x + this.w - this.velX <= bx){
+                this.x = bx - this.w;
+                this.velX = 0;
+              }
+              // From right
+              else if(this.velX < 0 && this.x - this.velX >= bx + TILE){
+                this.x = bx + TILE;
+                this.velX = 0;
+              }
+            }
+          }
+        }
+      }
+
+      // Boundaries
+      if(this.x < 0){
+        this.x = 0;
+        this.velX = 0;
+      }
+      if(this.x + this.w > world.width * TILE){
+        this.x = world.width * TILE - this.w;
+        this.velX = 0;
+      }
+      if(this.y + this.h > world.height * TILE){
+        this.y = world.height * TILE - this.h;
+        this.velY = 0;
+        this.jumping = false;
+        this.grounded = true;
+      }
+
+      // Animation state
+      if(this.grounded){
+        if(Math.abs(this.velX) > 0.3){
+          this.currentAnim = 'walk';
+        } else {
+          this.currentAnim = 'idle';
+          this.frameIndex = 0;
+        }
+      } else {
+        this.currentAnim = 'idle';
+        this.frameIndex = 0;
+      }
+    }
+  };
+
+  // Keyboard state
+  const keys = {
+    left: false,
+    right: false,
+    up: false,
+  };
+
+  // Camera
+  const camera = {
+    x: 0,
+    y: 0,
+    update() {
+      // Center camera on player smoothly
+      const targetX = player.x + player.w / 2 - W / 2;
+      const targetY = player.y + player.h / 2 - H / 2;
+      this.x += (targetX - this.x) * 0.1;
+      this.y += (targetY - this.y) * 0.1;
+
+      // Clamp camera bounds to world edges
+      this.x = Math.max(0, Math.min(this.x, world.width * TILE - W));
+      this.y = Math.max(0, Math.min(this.y, world.height * TILE - H));
+    }
+  };
+
+  // Day-night cycle (0 to 1)
+  let dayTime = 0;
+  const dayDuration = 12000; // frames for a full day cycle (~4 mins at 60fps)
+
+  // Sounds (simple beep synth)
+  const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+  function playSound(freq, duration=100){
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.frequency.value = freq;
+    osc.type = 'square';
+    gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + duration/1000);
+  }
+
+  // Blocks placement & breaking
+  function placeBlock(x,y, id){
+    if(x<0||x>=world.width||y<0||y>=world.height) return false;
+    if(world.get(x,y) === 0){
+      world.set(x,y,id);
+      playSound(880, 80);
+      return true;
+    }
+    return false;
+  }
+  function breakBlock(x,y){
+    if(x<0||x>=world.width||y<0||y>=world.height) return false;
+    if(world.get(x,y) > 0){
+      world.set(x,y,0);
+      playSound(440, 100);
+      return true;
+    }
+    return false;
+  }
+
+  // Blocks available for player to place
+  const availableBlocks = [1,2,3,4,5]; // grass, dirt, stone, wood, leaves
+
+  // Selected block index
+  let selectedBlockSlot = 0;
+
+  // HUD hotbar setup
+  function setupHotbar(){
+    hotbar.innerHTML = '';
+    availableBlocks.forEach((blockId, idx) => {
+      const slot = document.createElement('div');
+      slot.className = 'slot' + (idx === selectedBlockSlot ? ' selected' : '');
+      slot.title = blockDefs[blockId].name + ` (Press ${idx+1})`;
+
+      const miniCanvas = document.createElement('canvas');
+      miniCanvas.width = 28;
+      miniCanvas.height = 28;
+      miniCanvas.style.imageRendering = 'pixelated';
+      const miniCtx = miniCanvas.getContext('2d');
+      miniCtx.clearRect(0, 0, 28, 28);
+      blockDefs[blockId].draw(miniCtx, 0, 0, 28);
+      slot.appendChild(miniCanvas);
+
+      slot.addEventListener('click', () => {
+        selectedBlockSlot = idx;
+        setupHotbar();
+      });
+
+      hotbar.appendChild(slot);
+    });
+  }
+  setupHotbar();
+
+  // Controls
+  window.addEventListener('keydown', e => {
+    if(e.repeat) return;
+    if(e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = true;
+    if(e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = true;
+    if((e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'Space') && player.grounded){
+      player.velY = -20;
+      player.jumping = true;
+      player.grounded = false;
+      playSound(1000, 120);
+    }
+    if(e.code.startsWith('Digit')){
+      const n = parseInt(e.code.slice(5))-1;
+      if(n >= 0 && n < availableBlocks.length){
+        selectedBlockSlot = n;
+        setupHotbar();
+      }
+    }
+  });
+  window.addEventListener('keyup', e => {
+    if(e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+    if(e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
+  });
+
+  // Mouse placement & breaking
+  canvas.addEventListener('mousedown', e => {
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+
+    const worldX = mx + camera.x;
+    const worldY = my + camera.y;
+
+    const tileX = Math.floor(worldX / TILE);
+    const tileY = Math.floor(worldY / TILE);
+
+    if(e.button === 0){
+      // Left click to place block, avoid placing inside player hitbox
+      if(!(player.x + player.w > tileX * TILE &&
+           player.x < tileX * TILE + TILE &&
+           player.y + player.h > tileY * TILE &&
+           player.y < tileY * TILE + TILE)){
+        placeBlock(tileX, tileY, availableBlocks[selectedBlockSlot]);
+      }
+    } else if(e.button === 2){
+      // Right click to break block
+      breakBlock(tileX, tileY);
+    }
+  });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+  // Background layers for parallax
+  const bgLayers = [
+    { speed: 0.2, draw(ctx){
+      // mountains silhouette
+      ctx.fillStyle = '#334466';
+      ctx.beginPath();
+      for(let x = -100; x < W+100; x += 100){
+        const baseY = H - 80;
+        ctx.moveTo(x, baseY);
+        ctx.lineTo(x + 50, baseY - 60);
+        ctx.lineTo(x + 100, baseY);
+      }
+      ctx.fill();
+    }},
+    { speed: 0.5, clouds: [], draw(ctx){
+      // generate clouds if none
+      if(this.clouds.length === 0){
+        for(let i=0;i<6;i++){
+          this.clouds.push({
+            x: Math.random()*W,
+            y: Math.random()*100 + 30,
+            size: 50 + Math.random()*40,
+            speed: 0.5 + Math.random()*0.5
+          });
+        }
+      }
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      this.clouds.forEach(c=>{
+        ctx.beginPath();
+        ctx.ellipse(c.x, c.y, c.size*0.7, c.size*0.5, 0, 0, 2*Math.PI);
+        ctx.ellipse(c.x + c.size*0.5, c.y + 10, c.size*0.5, c.size*0.4, 0, 0, 2*Math.PI);
+        ctx.ellipse(c.x + c.size*1.0, c.y, c.size*0.6, c.size*0.5, 0, 0, 2*Math.PI);
+        ctx.fill();
+
+        c.x += c.speed;
+        if(c.x - c.size > W) c.x = -c.size * 1.5;
+      });
+    }}
+  ];
+
+  // Day-night overlay color
+  function getDayNightOverlay(){
+    // dayTime from 0 to 1
+    // 0 = midnight, 0.5 = noon
+    // smooth cosine curve for brightness
+    const brightness = Math.cos(dayTime * 2 * Math.PI) * 0.5 + 0.5; 
+    // overlay alpha: at night ~0.6 dark, day ~0 no overlay
+    return 0.6 * (1 - brightness);
+  }
+
+  // Main game loop
+  function loop(){
+    dayTime += 1 / dayDuration;
+    if(dayTime > 1) dayTime -= 1;
+
+    // Update
+    player.update();
+    camera.update();
+
+    // Clear background (sky color shifts from blue to dark at night)
+    const brightness = Math.cos(dayTime * 2 * Math.PI) * 0.5 + 0.5;
+    const skyColor = `rgba(${Math.floor(135*brightness + 20*(1-brightness))},${Math.floor(206*brightness + 20*(1-brightness))},${Math.floor(235*brightness + 40*(1-brightness))},1)`;
+    ctx.fillStyle = skyColor;
+    ctx.fillRect(0,0,W,H);
+
+    // Draw background layers with parallax
+    bgLayers.forEach(layer => {
+      ctx.save();
+      ctx.translate(-camera.x * layer.speed, -camera.y * layer.speed);
+      layer.draw(ctx);
+      ctx.restore();
+    });
+
+    // Draw world blocks visible in viewport
+    const startX = Math.floor(camera.x / TILE);
+    const endX = Math.ceil((camera.x + W) / TILE);
+    const startY = Math.floor(camera.y / TILE);
+    const endY = Math.ceil((camera.y + H) / TILE);
+
+    for(let y = startY; y < endY; y++){
+      for(let x = startX; x < endX; x++){
+        const id = world.get(x,y);
+        if(id > 0){
+          const screenX = x * TILE - camera.x;
+          const screenY = y * TILE - camera.y;
+          blockDefs[id].draw(ctx, screenX, screenY, TILE);
+        }
+      }
+    }
+
+    // Draw player
+    ctx.save();
+    ctx.translate(-camera.x, -camera.y);
+    player.draw();
+    ctx.restore();
+
+    // Day-night overlay (darkness)
+    ctx.fillStyle = `rgba(0,0,40,${getDayNightOverlay()})`;
+    ctx.fillRect(0, 0, W, H);
+
+    requestAnimationFrame(loop);
+  }
+  loop();
+})();
+</script>
+</body>
+</html>
